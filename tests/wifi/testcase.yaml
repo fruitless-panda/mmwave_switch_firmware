@@ -1,0 +1,4 @@
+tests:
+  mmwave_zephyr.wifi:
+    platform_allow:
+      - native_sim/native/64

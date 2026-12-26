@@ -1,0 +1,19 @@
+/*
+ * ESP32-WROOM-32 DevKit, same wiring as the Arduino firmware.
+ *
+ * Radar : UART2, RX = GPIO16, TX = GPIO17 (pins come from the board's uart2_default)
+ * Relay : GPIO25, low-level trigger
+ * Touch : GPIO26, HIGH on touch, pulled down so it stays quiet when not connected
+ */
+
+/ {
+	zephyr,user {
+		relay-gpios = <&gpio0 25 GPIO_ACTIVE_LOW>;
+		touch-gpios = <&gpio0 26 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
+	};
+};
+
+&uart2 {
+	status = "okay";
+	current-speed = <115200>;
+};

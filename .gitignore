@@ -1,0 +1,17 @@
+# Build output
+build*/
+twister-out*/
+
+# Simulated flash, written by the tests
+flash.bin
+
+# Python and editors
+__pycache__/
+.venv/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Keys must never be committed. certs/ca.pem is public.
+*.key
