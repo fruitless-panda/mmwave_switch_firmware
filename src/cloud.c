@@ -6,13 +6,14 @@
 #include <zephyr/net/mqtt.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/random/random.h>
-#include <zephyr/sys/reboot.h>
+#include <zephyr/task_wdt/task_wdt.h>
 #include <zephyr/net/tls_credentials.h>
 
 #include "app_config.h"
 #include "calibration.h"
 #include "cloud.h"
 #include "command.h"
+#include "intrusion.h"
 #include "presence.h"
 #include "radar.h"
 #include "relay.h"
@@ -40,11 +41,11 @@ static const char *topic(const char *name)
 	return buf;
 }
 
+static uint16_t last_message_id;
+
 static uint16_t next_message_id(void)
 {
-	static uint16_t id;
-
-	return ++id ? id : ++id; /* 0 is not allowed */
+	return ++last_message_id ? last_message_id : ++last_message_id; /* 0 is not allowed */
 }
 
 static int publish(const char *name, const char *payload, bool retain)
@@ -80,6 +81,9 @@ static const char *reset_reason(void)
 
 	if (hwinfo_get_reset_cause(&cause) != 0) {
 		return "unknown";
+	}
+	if (wifi_restarted_device()) {
+		return "software"; /* uses a watchdog, but on purpose */
 	}
 	if (cause & RESET_BROWNOUT) {
 		return "brownout";
@@ -122,12 +126,34 @@ static int publish_config(void)
 	return publish("config", payload, true);
 }
 
+static uint16_t alert_message_id; /* waiting for the broker to confirm it, or 0 */
+
+/* One at a time. The same alert is sent again after reconnecting until it is confirmed. */
+static int publish_alert_if_any(void)
+{
+	struct intrusion_alert alert;
+	char payload[80];
+	int ret;
+
+	if (alert_message_id != 0 || !intrusion_peek_alert(&alert)) {
+		return 0;
+	}
+	snprintk(payload, sizeof(payload),
+		 "{\"id\":\"%08x\",\"type\":\"intrusion\",\"age_s\":%u}", alert.id,
+		 (uint32_t)((k_uptime_get() - alert.time) / MSEC_PER_SEC));
+	ret = publish("alert", payload, false);
+	if (ret == 0) {
+		alert_message_id = last_message_id;
+	}
+	return ret;
+}
+
 /* The fields that are reported as soon as they change. */
 struct report {
 	const char *presence;
 	const char *calibration;
 	bool relay;
-	bool is_auto;
+	enum relay_mode mode;
 	bool sensor_ok;
 };
 
@@ -147,10 +173,10 @@ static struct report current_report(void)
 	struct report r = {
 		.calibration = calibration_names[calibration],
 		.relay = relay_is_on(),
-		.is_auto = relay_is_auto(),
+		.mode = relay_mode(),
 		.sensor_ok = radar_is_ok(),
 	};
-	bool detecting = r.is_auto && r.sensor_ok && calibration == CALIBRATION_OK;
+	bool detecting = r.sensor_ok && calibration == CALIBRATION_OK;
 
 	r.presence = detecting ? presence_names[presence_state()] : "unknown";
 	return r;
@@ -160,7 +186,7 @@ static bool same_report(const struct report *a, const struct report *b)
 {
 	return strcmp(a->presence, b->presence) == 0 &&
 	       strcmp(a->calibration, b->calibration) == 0 && a->relay == b->relay &&
-	       a->is_auto == b->is_auto && a->sensor_ok == b->sensor_ok;
+	       a->mode == b->mode && a->sensor_ok == b->sensor_ok;
 }
 
 /* On change but at most once a second, and once a minute. */
@@ -183,7 +209,7 @@ static int publish_state_if_due(bool force)
 		 "{\"presence\":\"%s\",\"activity\":%d,\"relay\":%s,\"relay_mode\":\"%s\","
 		 "\"calibration\":\"%s\",\"sensor_ok\":%s,\"wifi_rssi\":%d,\"uptime_s\":%u}",
 		 now.presence, presence_activity(), now.relay ? "true" : "false",
-		 now.is_auto ? "auto" : "manual", now.calibration,
+		 relay_mode_name(now.mode), now.calibration,
 		 now.sensor_ok ? "true" : "false", wifi_rssi(), k_uptime_seconds());
 	return publish("state", payload, true);
 }
@@ -200,6 +226,12 @@ struct result {
 static struct result history[8];
 static struct result *calibrate_result; /* accepted but not finished */
 static bool restart_wanted;
+
+/* set_wifi is carried out by cloud_run() and answered after reconnecting. */
+static struct wifi_credentials new_wifi;
+static struct result *wifi_result; /* accepted but not finished */
+static const char *wifi_error;
+static bool switch_wanted;
 
 static void send_result(struct result *res, const char *status, const char *error)
 {
@@ -226,7 +258,7 @@ static struct result *new_result(const char *id)
 	do {
 		res = &history[next];
 		next = (next + 1) % ARRAY_SIZE(history);
-	} while (res == calibrate_result);
+	} while (res == calibrate_result || res == wifi_result);
 
 	strcpy(res->id, id);
 	return res;
@@ -257,10 +289,44 @@ static void set_config(const struct presence_config *given, struct result *res)
 	}
 }
 
+/* WiFi last: if erasing fails, the device can still be reached to try again. */
+static int erase_all(void)
+{
+	int ret = calibration_forget();
+
+	if (ret == 0) {
+		ret = presence_forget_config();
+	}
+	if (ret == 0) {
+		ret = intrusion_forget();
+	}
+	return ret ? ret : wifi_forget_credentials();
+}
+
+/* Returns NULL, or the error for the answer. */
+static const char *set_mode(enum relay_mode mode)
+{
+	enum calibration_status calibration = calibration_status();
+
+	/* Never let the user believe that a blind device is on guard. */
+	if (mode == RELAY_ARMED && !radar_is_ok()) {
+		return "sensor_fault";
+	}
+	if (mode == RELAY_ARMED && calibration != CALIBRATION_OK) {
+		return calibration == CALIBRATION_RUNNING ? "busy" : "not_calibrated";
+	}
+	if (intrusion_save_armed(mode == RELAY_ARMED) != 0) {
+		return "save_failed";
+	}
+	relay_set_mode(mode);
+	return NULL;
+}
+
 static void run_command(char *json, size_t len)
 {
-	struct command cmd;
+	static struct command cmd; /* large for the stack */
 	struct result *res;
+	const char *error;
 	int ret = command_parse(json, len, &cmd);
 
 	if (ret == -ENOENT) {
@@ -292,8 +358,8 @@ static void run_command(char *json, size_t len)
 		send_result(res, "done", NULL);
 		break;
 	case COMMAND_SET_MODE:
-		relay_set_auto(cmd.mode_auto);
-		send_result(res, "done", NULL);
+		error = set_mode(cmd.mode);
+		send_result(res, error == NULL ? "done" : "failed", error);
 		break;
 	case COMMAND_SET_CONFIG:
 		set_config(&cmd.config, res);
@@ -306,9 +372,39 @@ static void run_command(char *json, size_t len)
 		send_result(res, "done", NULL);
 		restart_wanted = true;
 		break;
+	case COMMAND_RESTART:
+		send_result(res, "done", NULL);
+		restart_wanted = true;
+		break;
+	case COMMAND_FACTORY_RESET:
+		if (calibration_status() == CALIBRATION_RUNNING) {
+			/* It would be saved after the erase. */
+			send_result(res, "failed", "busy");
+			break;
+		}
+		if (erase_all() != 0) {
+			send_result(res, "failed", "save_failed");
+			break;
+		}
+		send_result(res, "done", NULL);
+		restart_wanted = true;
+		break;
+	case COMMAND_SET_WIFI:
+		if (wifi_result != NULL) {
+			send_result(res, "failed", "busy");
+			break;
+		}
+		new_wifi = cmd.wifi;
+		wifi_result = res;
+		switch_wanted = true;
+		send_result(res, "accepted", NULL);
+		break;
 	case COMMAND_CALIBRATE:
 		if (!radar_is_ok()) {
 			send_result(res, "failed", "sensor_fault");
+		} else if (relay_mode() == RELAY_ARMED) {
+			/* It would stop detection, and learn an intruder as background. */
+			send_result(res, "failed", "armed");
 		} else if (calibration_status() == CALIBRATION_RUNNING) {
 			send_result(res, "failed", "busy");
 		} else {
@@ -336,6 +432,17 @@ static void finish_calibrate_command(void)
 		calibrate_result = NULL;
 		send_result(res, "done", NULL);
 	}
+}
+
+static void finish_wifi_command(void)
+{
+	struct result *res = wifi_result;
+
+	if (res == NULL || switch_wanted) {
+		return;
+	}
+	wifi_result = NULL;
+	send_result(res, wifi_error == NULL ? "done" : "failed", wifi_error);
 }
 
 /* ---- Connection ---- */
@@ -371,7 +478,8 @@ static int handle_publish(const struct mqtt_publish_param *param)
 		return 0;
 	}
 	payload[len] = '\0';
-	LOG_INF("command %s", payload);
+	/* Also catches a misspelled set_wifi: the WiFi password must not reach the log. */
+	LOG_INF("command %s", strstr(payload, "pass") ? "with a password, not shown" : payload);
 	run_command(payload, len);
 	return 0;
 }
@@ -391,6 +499,12 @@ static void on_event(struct mqtt_client *c, const struct mqtt_evt *evt)
 	case MQTT_EVT_SUBACK:
 		if (evt->result != 0) {
 			LOG_ERR("Broker refused the command subscription");
+		}
+		break;
+	case MQTT_EVT_PUBACK:
+		if (alert_message_id != 0 && evt->param.puback.message_id == alert_message_id) {
+			alert_message_id = 0;
+			intrusion_confirm_alert();
 		}
 		break;
 	case MQTT_EVT_PUBLISH:
@@ -519,15 +633,23 @@ static int subscribe(void)
 }
 
 /* Runs until the connection is lost. */
-static void run_session(void)
+static void run_session(int watchdog)
 {
-	bool ok = subscribe() == 0 && publish("status", ONLINE, true) == 0 &&
+	bool ok;
+
+	alert_message_id = 0;
+	ok = subscribe() == 0 && publish("status", ONLINE, true) == 0 &&
 		  publish_info() == 0 && publish_config() == 0 &&
 		  publish_state_if_due(true) == 0;
 
-	while (ok && connected && !restart_wanted && wifi_is_connected()) {
+	if (ok) {
+		finish_wifi_command();
+	}
+
+	while (ok && connected && !restart_wanted && !switch_wanted && wifi_is_connected()) {
 		int ret = poll_client(CLOUD_POLL_MS);
 
+		task_wdt_feed(watchdog);
 		if (ret == 0 && connected) {
 			ret = mqtt_live(&client);
 		}
@@ -537,7 +659,7 @@ static void run_session(void)
 		}
 		if (connected) {
 			finish_calibrate_command();
-			ok = publish_state_if_due(false) == 0;
+			ok = publish_alert_if_any() == 0 && publish_state_if_due(false) == 0;
 		}
 	}
 
@@ -547,15 +669,51 @@ static void run_session(void)
 	connected = false;
 }
 
-void cloud_run(const struct wifi_credentials *cred)
+/*
+ * Saves the new WiFi only after reaching the broker through it, so that a mistake cannot
+ * cut the device off. Returns NULL, or the error for the answer.
+ */
+static const char *switch_wifi(struct wifi_credentials *cred, int watchdog)
 {
-	uint32_t backoff_ms = MQTT_BACKOFF_MIN_MS;
+	int ret = -ENOTCONN;
+
+	if (wifi_connect(&new_wifi) != 0) {
+		return "wifi_failed";
+	}
+	for (int i = 0; i < 3 && ret != 0; i++) {
+		k_sleep(K_SECONDS(i));
+		task_wdt_feed(watchdog);
+		ret = open_connection();
+	}
+	task_wdt_feed(watchdog);
+	if (ret) {
+		LOG_WRN("Broker not reachable through the new WiFi: %d", ret);
+		return "broker_unreachable";
+	}
+	mqtt_disconnect(&client, NULL);
+
+	if (wifi_save_credentials(&new_wifi) != 0) {
+		(void)wifi_save_credentials(cred); /* only one of the two may have changed */
+		return "save_failed";
+	}
+	*cred = new_wifi;
+	return NULL;
+}
+
+void cloud_init(void)
+{
 	uint8_t mac[6];
 
 	wifi_mac(mac);
 	snprintk(device_id, sizeof(device_id), DEVICE_ID_PREFIX "%02X%02X%02X%02X%02X%02X", mac[0],
 		 mac[1], mac[2], mac[3], mac[4], mac[5]);
 	LOG_INF("Device ID %s", device_id);
+}
+
+void cloud_run(struct wifi_credentials *cred)
+{
+	uint32_t backoff_ms = MQTT_BACKOFF_MIN_MS;
+	const int watchdog = task_wdt_add(WATCHDOG_MAIN_MS, NULL, NULL);
 
 	if (MQTT_TLS) {
 		static const char ca_cert[] = {
@@ -575,6 +733,7 @@ void cloud_run(const struct wifi_credentials *cred)
 	while (true) {
 		int err;
 
+		task_wdt_feed(watchdog);
 		if (!wifi_is_connected() && wifi_connect(cred) != 0) {
 			continue;
 		}
@@ -583,11 +742,21 @@ void cloud_run(const struct wifi_credentials *cred)
 		if (err == 0) {
 			LOG_INF("Connected to the broker");
 			backoff_ms = MQTT_BACKOFF_MIN_MS;
-			run_session();
+			run_session(watchdog);
 			if (restart_wanted) {
-				LOG_INF("WiFi details erased, restarting to open the setup network");
+				LOG_INF("Restarting, as commanded");
 				k_sleep(K_SECONDS(1)); /* let the answer and the log out */
-				sys_reboot(SYS_REBOOT_COLD);
+				wifi_restart_device();
+			}
+			if (switch_wanted) {
+				k_sleep(K_SECONDS(1)); /* let the answer out */
+				switch_wanted = false;
+				wifi_error = switch_wifi(cred, watchdog);
+				if (wifi_error != NULL) {
+					LOG_WRN("New WiFi not used: %s", wifi_error);
+					(void)wifi_connect(cred); /* tried again above */
+				}
+				continue;
 			}
 			LOG_WRN("Disconnected from the broker");
 		} else {

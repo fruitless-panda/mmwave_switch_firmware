@@ -4,7 +4,6 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/net/http/server.h>
 #include <zephyr/net/http/service.h>
-#include <zephyr/sys/reboot.h>
 
 #include "app_config.h"
 #include "form.h"
@@ -31,7 +30,7 @@ static const char setup_page[] =
 
 static void reboot(struct k_work *work)
 {
-	sys_reboot(SYS_REBOOT_COLD);
+	wifi_restart_device();
 }
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot);
 

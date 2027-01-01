@@ -2,7 +2,7 @@
  * ESP32-WROOM-32 DevKit, same wiring as the Arduino firmware.
  *
  * Radar : UART2, RX = GPIO16, TX = GPIO17 (pins come from the board's uart2_default)
- * Relay : GPIO25, low-level trigger
+ * Relay : GPIO25, high-level trigger, load on the NC contact: pin low = load on
  * Touch : GPIO26, HIGH on touch, pulled down so it stays quiet when not connected
  */
 

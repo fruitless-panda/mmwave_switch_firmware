@@ -2,7 +2,9 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/task_wdt/task_wdt.h>
 
+#include "app_config.h"
 #include "calibration.h"
 #include "presence.h"
 #include "radar.h"
@@ -52,9 +54,11 @@ static void send_report_mode(void)
 
 static void radar_thread(void *p1, void *p2, void *p3)
 {
+	const int watchdog = task_wdt_add(WATCHDOG_RADAR_MS, NULL, NULL);
 	uint16_t gates[RADAR_GATES];
 
 	while (true) {
+		task_wdt_feed(watchdog);
 		if (k_msgq_get(&frames, gates, NO_FRAME_TIMEOUT) != 0) {
 			int received = atomic_clear(&rx_bytes);
 

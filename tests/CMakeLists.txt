@@ -8,6 +8,8 @@ target_sources(app PRIVATE
   src/main.c
   src/presence.c
   ../src/presence.c
+  ../src/intrusion.c
+  ../src/relay.c
   ../src/radar_frame.c
   ../src/form.c
   ../src/command.c

@@ -131,6 +131,52 @@ static int get_config(const struct json_token *params, struct presence_config *c
 	       config->absence_timeout_s ? 0 : -EINVAL;
 }
 
+/*
+ * Copies a string member without its escapes. Returns its length or -EINVAL.
+ * shortcut: \uXXXX and control characters are refused, add them if a client cannot send
+ * plain UTF-8.
+ */
+static int get_string(const struct json_token *params, const char *name, char *out,
+		      size_t out_size)
+{
+	struct json_token value;
+	size_t len = 0;
+
+	if (find_member(params->start, params->end - params->start, name, &value) != 0 ||
+	    value.type != JSON_TOK_STRING) {
+		return -EINVAL;
+	}
+	for (const char *c = value.start; c < value.end; c++) {
+		if (*c == '\\') {
+			c++; /* the parser has checked that a character follows */
+			if (*c != '"' && *c != '\\' && *c != '/') {
+				return -EINVAL;
+			}
+		} else if ((unsigned char)*c < ' ') {
+			return -EINVAL;
+		}
+		if (len + 1 >= out_size) {
+			return -EINVAL;
+		}
+		out[len++] = *c;
+	}
+	out[len] = '\0';
+	return len;
+}
+
+/* An open network needs an empty password, so that a misspelled name is noticed. */
+static int get_wifi(const struct json_token *params, struct wifi_credentials *wifi)
+{
+	int pass_len;
+
+	if (params->type != JSON_TOK_OBJECT_START ||
+	    get_string(params, "ssid", wifi->ssid, sizeof(wifi->ssid)) <= 0) {
+		return -EINVAL;
+	}
+	pass_len = get_string(params, "password", wifi->pass, sizeof(wifi->pass));
+	return pass_len == 0 || pass_len >= WIFI_PSK_MIN_LEN ? 0 : -EINVAL;
+}
+
 int command_parse(char *json, size_t len, struct command *cmd)
 {
 	struct json_token id;
@@ -154,6 +200,15 @@ int command_parse(char *json, size_t len, struct command *cmd)
 	} else if (value_is(&action, "reset_wifi")) {
 		cmd->action = COMMAND_RESET_WIFI;
 		return 0;
+	} else if (value_is(&action, "restart")) {
+		cmd->action = COMMAND_RESTART;
+		return 0;
+	} else if (value_is(&action, "factory_reset")) {
+		cmd->action = COMMAND_FACTORY_RESET;
+		return 0;
+	} else if (value_is(&action, "set_wifi")) {
+		cmd->action = COMMAND_SET_WIFI;
+		return get_wifi(&params, &cmd->wifi);
 	} else if (value_is(&action, "set_config")) {
 		cmd->action = COMMAND_SET_CONFIG;
 		return get_config(&params, &cmd->config);
@@ -176,6 +231,11 @@ int command_parse(char *json, size_t len, struct command *cmd)
 		cmd->relay_on = value.type == JSON_TOK_TRUE;
 		return cmd->relay_on || value.type == JSON_TOK_FALSE ? 0 : -EINVAL;
 	}
-	cmd->mode_auto = value_is(&value, "auto");
-	return cmd->mode_auto || value_is(&value, "manual") ? 0 : -EINVAL;
+	for (int mode = RELAY_AUTO; mode <= RELAY_ARMED; mode++) {
+		if (value_is(&value, relay_mode_name(mode))) {
+			cmd->mode = mode;
+			return 0;
+		}
+	}
+	return -EINVAL;
 }

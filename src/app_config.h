@@ -3,22 +3,25 @@
 #define APP_CONFIG_H
 
 #define DEVICE_ID_PREFIX "STD-BLARExSENSE-" /* followed by the MAC address */
-#define FIRMWARE_VERSION "1.3.0"
+#define FIRMWARE_VERSION "1.5.0"
 #define HARDWARE_VERSION "esp32-r1"
 
 /*
  * MQTT broker.
  * MQTT_TLS 1: encrypted, the broker's certificate is checked against certs/ca.pem and
  *             must be issued for MQTT_HOST. Always use this in products.
- * MQTT_TLS 0: not encrypted, only for tests on your own network.
+ * MQTT_TLS 0: not encrypted, only for tests on your own network. Uses the test broker.
  */
-#define MQTT_TLS      0
-#define MQTT_HOST     "192.168.29.158"
-#define MQTT_PASSWORD "" /* the user name is the device ID; "" connects without a login */
+#define MQTT_TLS      1
+
 #if MQTT_TLS
-#define MQTT_PORT 8883
+#define MQTT_HOST     "bxsense-mqtt.bigblareinnovations.com"
+#define MQTT_PASSWORD "" /* the user name is the device ID; "" connects without a login */
+#define MQTT_PORT     8883
 #else
-#define MQTT_PORT 1883
+#define MQTT_HOST     "192.168.29.158" /* the laptop with the test broker */
+#define MQTT_PASSWORD ""
+#define MQTT_PORT     1883
 #endif
 
 #define CA_CERT_TAG             1
@@ -30,6 +33,10 @@
 #define STATE_INTERVAL_MS     60000 /* report at least this often */
 #define STATE_MIN_INTERVAL_MS 1000  /* and at most this often */
 #define CLOUD_POLL_MS         100   /* how fast a change is noticed */
+
+/* A thread that is stuck for so long restarts the device. Both wait much shorter normally. */
+#define WATCHDOG_RADAR_MS 10000
+#define WATCHDOG_MAIN_MS  300000 /* must cover the longest wait for WiFi and the broker */
 
 /* Defaults, until changed with the set_config command. */
 #define MOVING_THRESHOLD        200

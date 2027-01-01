@@ -24,6 +24,8 @@ void presence_load_config(void);
 /* Safe from any thread. Returns -EINVAL for bad values, or an error when saving fails. */
 int presence_set_config(const struct presence_config *config);
 struct presence_config presence_config(void);
+/* Erase the saved settings. The defaults return after a restart. */
+int presence_forget_config(void);
 
 /* Radar thread only. */
 void presence_update(const uint16_t gates[RADAR_GATES]);

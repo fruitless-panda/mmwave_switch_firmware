@@ -8,6 +8,13 @@
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/wifi_mgmt.h>
 #include <zephyr/settings/settings.h>
+#ifdef CONFIG_WIFI_ESP32
+#include <esp_rom_sys.h>
+#include <esp_wifi.h>
+#include <hal/wdt_hal.h>
+#include <soc/reset_reasons.h>
+#include <soc/rtc.h>
+#endif
 
 #include "app_config.h"
 #include "wifi.h"
@@ -256,3 +263,30 @@ int wifi_start_ap(void)
 
 	return net_mgmt(NET_REQUEST_WIFI_AP_ENABLE, ap, &params, sizeof(params));
 }
+
+#ifdef CONFIG_WIFI_ESP32 /* not in the tests */
+void wifi_restart_device(void)
+{
+	wdt_hal_context_t rtc_wdt = RWDT_HAL_CONTEXT_DEFAULT();
+
+	(void)esp_wifi_stop(); /* leaves the router properly */
+
+	/*
+	 * sys_reboot() resets little more than the CPU. After the setup network had been
+	 * open, the radio then found no router until the power was cut. The RTC watchdog
+	 * resets the whole chip.
+	 */
+	wdt_hal_init(&rtc_wdt, WDT_RWDT, 0, false);
+	wdt_hal_write_protect_disable(&rtc_wdt);
+	wdt_hal_config_stage(&rtc_wdt, WDT_STAGE0, rtc_clk_slow_freq_get_hz() / 10, /* 100 ms */
+			     WDT_STAGE_ACTION_RESET_RTC);
+	wdt_hal_enable(&rtc_wdt);
+	wdt_hal_write_protect_enable(&rtc_wdt);
+	k_sleep(K_FOREVER);
+}
+
+bool wifi_restarted_device(void)
+{
+	return esp_rom_get_reset_reason(0) == RESET_REASON_SYS_RTC_WDT;
+}
+#endif

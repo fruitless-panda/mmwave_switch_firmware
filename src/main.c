@@ -3,18 +3,19 @@
  *
  * Threads:
  *   main             WiFi and the MQTT connection, the only one that waits on them
- *   radar            radar frames -> calibration -> presence -> relay
+ *   radar            radar frames -> calibration -> presence -> relay, intrusion
  *   system workqueue touch button
  *   http_server      setup portal
  */
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
-#include <zephyr/sys/reboot.h>
+#include <zephyr/task_wdt/task_wdt.h>
 
 #include "app_config.h"
 #include "calibration.h"
 #include "cloud.h"
+#include "intrusion.h"
 #include "portal.h"
 #include "presence.h"
 #include "radar.h"
@@ -37,6 +38,7 @@ int main(void)
 	bool calibrated;
 	bool saved;
 	bool online;
+	int watchdog;
 
 	/* One broken part must not stop the others, so only report errors. */
 	check("Relay", relay_init());
@@ -46,9 +48,13 @@ int main(void)
 	check("Settings", settings_subsys_init());
 	calibrated = calibration_load();
 	presence_load_config();
+	intrusion_load();
+	/* Restarts the device when a thread hangs. Each thread adds itself. */
+	check("Watchdog", task_wdt_init(DEVICE_DT_GET(DT_ALIAS(watchdog0))));
 	check("Radar", radar_init());
 
 	wifi_init();
+	cloud_init();
 	saved = wifi_load_credentials(&cred);
 	online = saved && wifi_connect(&cred) == 0;
 	if (!online) {
@@ -64,7 +70,9 @@ int main(void)
 	}
 
 	/* The portal runs in its own thread and reboots the device when done. */
+	watchdog = task_wdt_add(WATCHDOG_MAIN_MS, NULL, NULL);
 	while (true) {
+		task_wdt_feed(watchdog);
 		LOG_WRN("WiFi %s, nothing is sent to the server. "
 			"Join \"" PORTAL_AP_SSID "\" and open http://" PORTAL_AP_IP,
 			saved ? "not reachable" : "not set up");
@@ -77,7 +85,7 @@ int main(void)
 		if (saved && !wifi_ap_in_use() && wifi_connect(&cred) == 0) {
 			LOG_INF("Saved WiFi is back, restarting to use it");
 			k_sleep(K_SECONDS(1)); /* let the log out */
-			sys_reboot(SYS_REBOOT_COLD);
+			wifi_restart_device();
 		}
 	}
 }

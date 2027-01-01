@@ -6,6 +6,8 @@
 #include <stddef.h>
 
 #include "presence.h"
+#include "relay.h"
+#include "wifi.h"
 
 #define COMMAND_ID_MAX   36
 #define COMMAND_JSON_MAX 512
@@ -16,14 +18,18 @@ enum command_action {
 	COMMAND_CALIBRATE,
 	COMMAND_SET_CONFIG,
 	COMMAND_RESET_WIFI,
+	COMMAND_SET_WIFI,
+	COMMAND_RESTART,
+	COMMAND_FACTORY_RESET,
 };
 
 struct command {
 	char id[COMMAND_ID_MAX + 1];
 	enum command_action action;
 	bool relay_on;  /* COMMAND_SET_RELAY */
-	bool mode_auto; /* COMMAND_SET_MODE */
+	enum relay_mode mode; /* COMMAND_SET_MODE */
 	struct presence_config config; /* COMMAND_SET_CONFIG, 0 where not given */
+	struct wifi_credentials wifi;  /* COMMAND_SET_WIFI */
 };
 
 /*

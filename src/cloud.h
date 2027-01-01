@@ -7,7 +7,13 @@
 
 #include "wifi.h"
 
-/* Stay connected, reconnecting WiFi and the broker when needed. Never returns. */
-void cloud_run(const struct wifi_credentials *cred);
+/* Set and log the device ID. Call after wifi_init() and before cloud_run(). */
+void cloud_init(void);
+
+/*
+ * Stay connected, reconnecting WiFi and the broker when needed. Never returns.
+ * The set_wifi command changes cred.
+ */
+void cloud_run(struct wifi_credentials *cred);
 
 #endif

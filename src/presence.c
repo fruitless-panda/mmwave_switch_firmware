@@ -5,6 +5,7 @@
 
 #include "app_config.h"
 #include "calibration.h"
+#include "intrusion.h"
 #include "presence.h"
 #include "relay.h"
 
@@ -75,6 +76,11 @@ int presence_set_config(const struct presence_config *config)
 	return 0;
 }
 
+int presence_forget_config(void)
+{
+	return settings_delete(CONFIG_KEY);
+}
+
 struct presence_config presence_config(void)
 {
 	struct presence_config copy;
@@ -89,6 +95,7 @@ static void set_state(enum room_state new_state)
 {
 	atomic_set(&state, new_state);
 	relay_set_from_presence(new_state != ROOM_EMPTY);
+	intrusion_update(new_state);
 }
 
 void presence_update(const uint16_t gates[RADAR_GATES])
@@ -97,7 +104,7 @@ void presence_update(const uint16_t gates[RADAR_GATES])
 	const struct presence_config config = presence_config();
 	int max_spike = 0;
 
-	if (!relay_is_auto() || baseline == NULL) {
+	if (baseline == NULL) {
 		return;
 	}
 
@@ -110,8 +117,11 @@ void presence_update(const uint16_t gates[RADAR_GATES])
 		last_movement = k_uptime_get();
 		set_state(ROOM_MOVING);
 	} else if (presence_state() == ROOM_EMPTY) {
-		/* Only real movement can take the room out of empty. */
-		return;
+		/*
+		 * Only real movement can take the room out of empty. Set it again to switch
+		 * off a relay that was left on in manual mode.
+		 */
+		set_state(ROOM_EMPTY);
 	} else if (max_spike >= config.stationary_threshold) {
 		last_movement = k_uptime_get();
 		set_state(ROOM_STATIONARY);
@@ -125,7 +135,7 @@ void presence_sensor_lost(void)
 	const struct presence_config config = presence_config();
 
 	/* Nobody can be seen leaving any more, so do not leave the relay on forever. */
-	if (relay_is_auto() && relay_is_on() &&
+	if (relay_mode() == RELAY_AUTO && relay_is_on() &&
 	    k_uptime_get() - last_movement > config.absence_timeout_s * MSEC_PER_SEC) {
 		LOG_WRN("Sensor failed, relay OFF");
 		set_state(ROOM_EMPTY);
@@ -138,9 +148,7 @@ void presence_log(void)
 	static int64_t last_time;
 	const char *text;
 
-	if (!relay_is_auto()) {
-		text = "MANUAL OVERRIDE (detection off)";
-	} else if (calibration_baseline() == NULL) {
+	if (calibration_baseline() == NULL) {
 		text = "AWAITING CALIBRATION";
 	} else {
 		text = state_names[atomic_get(&state)];
@@ -151,8 +159,8 @@ void presence_log(void)
 	}
 	last_text = text;
 	last_time = k_uptime_get();
-	LOG_INF("%s, activity %d, relay %s", text, presence_activity(),
-		relay_is_on() ? "ON" : "OFF");
+	LOG_INF("%s, activity %d, relay %s (%s)", text, presence_activity(),
+		relay_is_on() ? "ON" : "OFF", relay_mode_name(relay_mode()));
 }
 
 enum room_state presence_state(void)

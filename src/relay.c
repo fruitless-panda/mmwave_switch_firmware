@@ -9,12 +9,20 @@ static const struct gpio_dt_spec relay = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), 
 /* The mode check and the pin write must be one step: a touch could land in between. */
 static struct k_spinlock lock;
 static volatile bool is_on;
-static volatile bool is_auto = true;
+static volatile enum relay_mode current_mode = RELAY_AUTO;
 
 static void set_locked(bool on)
 {
 	is_on = on;
 	gpio_pin_set_dt(&relay, on);
+}
+
+/* An intruder who presses the button must not disarm the device. */
+static void leave_auto_locked(void)
+{
+	if (current_mode == RELAY_AUTO) {
+		current_mode = RELAY_MANUAL;
+	}
 }
 
 int relay_init(void)
@@ -31,22 +39,36 @@ bool relay_is_on(void)
 	return is_on;
 }
 
-bool relay_is_auto(void)
+enum relay_mode relay_mode(void)
 {
-	return is_auto;
+	return current_mode;
 }
 
-void relay_set_auto(bool enable)
+const char *relay_mode_name(enum relay_mode mode)
+{
+	static const char *const names[] = {
+		[RELAY_AUTO] = "auto",
+		[RELAY_MANUAL] = "manual",
+		[RELAY_ARMED] = "armed",
+	};
+
+	return names[mode];
+}
+
+void relay_set_mode(enum relay_mode mode)
 {
 	K_SPINLOCK(&lock) {
-		is_auto = enable;
+		if (mode == RELAY_ARMED && current_mode != RELAY_ARMED) {
+			set_locked(false);
+		}
+		current_mode = mode;
 	}
 }
 
 void relay_toggle_manual(void)
 {
 	K_SPINLOCK(&lock) {
-		is_auto = false;
+		leave_auto_locked();
 		set_locked(!is_on);
 	}
 }
@@ -54,7 +76,7 @@ void relay_toggle_manual(void)
 void relay_set_from_presence(bool on)
 {
 	K_SPINLOCK(&lock) {
-		if (is_auto) {
+		if (current_mode == RELAY_AUTO) {
 			set_locked(on);
 		}
 	}
@@ -63,7 +85,7 @@ void relay_set_from_presence(bool on)
 void relay_set_manual(bool on)
 {
 	K_SPINLOCK(&lock) {
-		is_auto = false;
+		leave_auto_locked();
 		set_locked(on);
 	}
 }

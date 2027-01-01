@@ -29,6 +29,11 @@ bool calibration_load(void)
 	return have_baseline;
 }
 
+int calibration_forget(void)
+{
+	return settings_delete(BASELINE_KEY);
+}
+
 void calibration_start(void)
 {
 	if (calibration_status() != CALIBRATION_RUNNING) {

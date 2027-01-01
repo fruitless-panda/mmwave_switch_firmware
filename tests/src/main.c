@@ -96,10 +96,13 @@ ZTEST(parsers, test_command)
 	zassert_ok(parse("{\"id\":\"a\",\"action\":\"set_mode\",\"params\":{\"mode\":\"auto\"}}",
 			 &cmd));
 	zassert_equal(cmd.action, COMMAND_SET_MODE);
-	zassert_true(cmd.mode_auto);
+	zassert_equal(cmd.mode, RELAY_AUTO);
 	zassert_ok(parse("{\"id\":\"a\",\"action\":\"set_mode\",\"params\":{\"mode\":\"manual\"}}",
 			 &cmd));
-	zassert_false(cmd.mode_auto);
+	zassert_equal(cmd.mode, RELAY_MANUAL);
+	zassert_ok(parse("{\"id\":\"a\",\"action\":\"set_mode\",\"params\":{\"mode\":\"armed\"}}",
+			 &cmd));
+	zassert_equal(cmd.mode, RELAY_ARMED);
 
 	/* Unknown and null fields are ignored, a UUID fits */
 	zassert_ok(parse("{\"id\":\"123e4567-e89b-12d3-a456-426614174000\",\"x\":{\"y\":[1,null]},"
@@ -114,6 +117,54 @@ ZTEST(parsers, test_reset_wifi_command)
 
 	zassert_ok(parse("{\"id\":\"a\",\"action\":\"reset_wifi\"}", &cmd));
 	zassert_equal(cmd.action, COMMAND_RESET_WIFI);
+}
+
+ZTEST(parsers, test_restart_and_factory_reset_commands)
+{
+	struct command cmd;
+
+	zassert_ok(parse("{\"id\":\"a\",\"action\":\"restart\"}", &cmd));
+	zassert_equal(cmd.action, COMMAND_RESTART);
+	zassert_ok(parse("{\"id\":\"a\",\"action\":\"factory_reset\"}", &cmd));
+	zassert_equal(cmd.action, COMMAND_FACTORY_RESET);
+}
+
+#define SSID_32 "12345678901234567890123456789012"
+
+ZTEST(parsers, test_set_wifi_command)
+{
+	struct command cmd;
+
+	zassert_ok(parse("{\"id\":\"a\",\"action\":\"set_wifi\",\"params\":{"
+			 "\"ssid\":\"Caf\xC3\xA9 null\",\"password\":\"a\\\"b\\\\c\\/d}{\"}}", &cmd));
+	zassert_equal(cmd.action, COMMAND_SET_WIFI);
+	zassert_str_equal(cmd.wifi.ssid, "Caf\xC3\xA9 null");
+	zassert_str_equal(cmd.wifi.pass, "a\"b\\c/d}{");
+
+	/* Longest name, open network */
+	zassert_ok(parse("{\"id\":\"a\",\"action\":\"set_wifi\",\"params\":{"
+			 "\"ssid\":\"" SSID_32 "\",\"password\":\"\"}}", &cmd));
+	zassert_str_equal(cmd.wifi.ssid, SSID_32);
+	zassert_str_equal(cmd.wifi.pass, "");
+
+	static const char *const bad[] = {
+		"null", "{}", "{\"ssid\":\"home\"}", "{\"password\":\"12345678\"}",
+		"{\"ssid\":\"\",\"password\":\"12345678\"}",
+		"{\"ssid\":\"home\",\"password\":null}",
+		"{\"ssid\":\"home\",\"password\":12345678}",
+		"{\"ssid\":\"home\",\"password\":\"1234567\"}",
+		"{\"ssid\":\"" SSID_32 "3\",\"password\":\"12345678\"}",
+		"{\"ssid\":\"home\",\"password\":\"" SSID_32 SSID_32 "5\"}",
+		"{\"ssid\":\"caf\\u00e9\",\"password\":\"12345678\"}",
+		"{\"ssid\":\"a\\nb\",\"password\":\"12345678\"}",
+	};
+	ARRAY_FOR_EACH(bad, i) {
+		char json[192];
+
+		snprintk(json, sizeof(json),
+			 "{\"id\":\"a\",\"action\":\"set_wifi\",\"params\":%s}", bad[i]);
+		zassert_equal(parse(json, &cmd), -EINVAL, "%s", bad[i]);
+	}
 }
 
 ZTEST(parsers, test_set_config_command)

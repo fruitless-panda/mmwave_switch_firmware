@@ -25,7 +25,7 @@ static void debounced(struct k_work *work)
 
 	if (pressed) {
 		relay_toggle_manual();
-		LOG_INF("Touch: manual mode, relay %s", relay_is_on() ? "ON" : "OFF");
+		LOG_INF("Touch: relay %s", relay_is_on() ? "ON" : "OFF");
 	}
 }
 static K_WORK_DELAYABLE_DEFINE(debounce_work, debounced);

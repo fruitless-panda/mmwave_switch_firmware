@@ -33,4 +33,8 @@ void wifi_ip_address(char buf[NET_IPV4_ADDR_LEN]);
 int wifi_start_ap(void);
 bool wifi_ap_in_use(void); /* a phone or laptop has joined it */
 
+/* Reset the whole chip, radio included. Use this instead of sys_reboot(). */
+void wifi_restart_device(void);
+bool wifi_restarted_device(void); /* the last start came from wifi_restart_device() */
+
 #endif

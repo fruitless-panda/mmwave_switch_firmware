@@ -2,7 +2,7 @@
 
 For developers who build, change or maintain the firmware. If you only connect to the device over MQTT, read [INTEGRATION.md](INTEGRATION.md) instead.
 
-Applies to firmware **1.3.0**.
+Applies to firmware **1.5.0**.
 
 ## Contents
 
@@ -43,7 +43,7 @@ HMMD sensor --UART--> radar --> calibration --> presence --> relay --> GPIO25
 |---|---|---|
 | Sensor TX to ESP32 RX | GPIO16 | UART2, 115200 baud |
 | Sensor RX to ESP32 TX | GPIO17 | UART2 |
-| Relay | GPIO25 | Active low: the pin is low when the relay is on |
+| Relay | GPIO25 | High-level trigger module with the load on its NC contact. "Relay on" means the load is on: the pin is low and the coil is released. With the load on NO, change `GPIO_ACTIVE_LOW` to `GPIO_ACTIVE_HIGH` in `app.overlay` |
 | Touch button | GPIO26 | High when touched, with pull-down. Disabled in `app_config.h` |
 | Serial log | UART0 | 115200 baud |
 
@@ -109,7 +109,8 @@ python -m serial.tools.miniterm /dev/ttyUSB0 115200
 | `src/radar_frame.c` | Decodes sensor frames |
 | `src/calibration.c` | Measures and saves the empty room |
 | `src/presence.c` | Presence detection and its settings |
-| `src/relay.c` | Relay output, auto and manual mode |
+| `src/intrusion.c` | Armed mode: saves it, raises and keeps alerts |
+| `src/relay.c` | Relay output and its mode: auto, manual or armed |
 | `src/touch.c` | Touch button |
 | `src/wifi.c` | WiFi connection, access point, saved WiFi details |
 | `src/portal.c` | Setup web page |
@@ -129,9 +130,9 @@ python -m serial.tools.miniterm /dev/ttyUSB0 115200
 ### Start-up (`main.c`)
 
 1. Prepare relay (off), touch button if enabled, and saved settings.
-2. Load the calibration and the detection settings.
-3. Start the radar. Detection runs from here on, whatever happens with WiFi.
-4. Connect to the saved WiFi, for up to 20 seconds.
+2. Load the calibration, the detection settings, armed mode and an unconfirmed alert.
+3. Start the watchdog and the radar. Detection runs from here on, whatever happens with WiFi.
+4. Log the device ID, then connect to the saved WiFi, for up to 20 seconds.
 5. If that fails or nothing is saved, start the setup portal.
 6. If there is no calibration, start one.
 7. If online, run the MQTT connection forever. Otherwise retry the saved WiFi every 30 seconds and restart once it works.
@@ -143,12 +144,20 @@ If one part fails to start, the firmware logs an error and continues with the re
 | Thread | Work | May wait on the network |
 |---|---|---|
 | `main` | WiFi connection and MQTT | Yes |
-| `radar` | Frames, calibration, presence, relay | No |
+| `radar` | Frames, calibration, presence, relay, intrusion | No |
 | HTTP server | Setup portal, only when it is needed | Yes |
 | System work queue | Touch button, restart after setup | No |
 | Zephyr's own threads | Network, WiFi, events, logging | |
 
 The UART interrupt collects bytes and passes complete frames to the radar thread through a queue.
+
+### Recovery from faults
+
+- **Crash:** the log shows the cause, then the device restarts (`CONFIG_RESET_ON_FATAL_ERROR`).
+- **Thread hangs:** the `radar` and `main` threads report to Zephyr's task watchdog. If one is silent for `WATCHDOG_RADAR_MS` or `WATCHDOG_MAIN_MS`, the device restarts.
+- **Kernel hangs:** the hardware watchdog restarts the device after about 30 seconds.
+
+Every new wait in the `main` thread must be much shorter than `WATCHDOG_MAIN_MS`, or call `task_wdt_feed()`.
 
 ### Shared data
 
@@ -159,6 +168,7 @@ The UART interrupt collects bytes and passes complete frames to the radar thread
 | Presence, activity, calibration status, sensor status | Atomic variables |
 | Calibration values | Only used by the radar thread |
 | MQTT client and command history | Only used by the main thread |
+| Alerts | Message queue, from the radar thread to the main thread |
 | Connecting to WiFi | Mutex in `wifi.c`, because portal and main thread can both ask |
 
 Header files say which functions are safe to call from any thread.
@@ -168,12 +178,13 @@ Header files say which functions are safe to call from any thread.
 | Module | Main functions |
 |---|---|
 | `radar` | `radar_init()`, `radar_is_ok()` |
-| `calibration` | `calibration_load()`, `calibration_start()`, `calibration_status()`, `calibration_baseline()` |
-| `presence` | `presence_load_config()`, `presence_set_config()`, `presence_config()`, `presence_update()`, `presence_sensor_lost()`, `presence_state()`, `presence_activity()` |
-| `relay` | `relay_set_from_presence()` (ignored in manual mode), `relay_set_manual()`, `relay_toggle_manual()`, `relay_set_auto()` |
+| `calibration` | `calibration_load()`, `calibration_forget()`, `calibration_start()`, `calibration_status()`, `calibration_baseline()` |
+| `presence` | `presence_load_config()`, `presence_set_config()`, `presence_forget_config()`, `presence_config()`, `presence_update()`, `presence_sensor_lost()`, `presence_state()`, `presence_activity()` |
+| `intrusion` | `intrusion_load()`, `intrusion_save_armed()`, `intrusion_forget()`, `intrusion_update()`, `intrusion_peek_alert()`, `intrusion_confirm_alert()` |
+| `relay` | `relay_set_from_presence()` (only in auto mode), `relay_set_manual()`, `relay_toggle_manual()`, `relay_set_mode()`, `relay_mode()` |
 | `wifi` | `wifi_connect()` (blocks), `wifi_is_connected()`, `wifi_start_ap()`, `wifi_load_credentials()`, `wifi_save_credentials()`, `wifi_forget_credentials()` |
 | `portal` | `portal_start()` |
-| `cloud` | `cloud_run()` (never returns) |
+| `cloud` | `cloud_init()` (sets and logs the device ID), `cloud_run()` (never returns) |
 | `command` | `command_parse()` |
 
 ## 7. Presence detection
@@ -206,7 +217,17 @@ For every frame, `activity` is the largest rise above the baseline among gates 2
 | `activity` >= stationary threshold | `ROOM_STATIONARY`, restart the absence timer |
 | Absence timer is over | `ROOM_EMPTY` |
 
-The relay is on in the moving and stationary states. In manual mode, or without a calibration, detection does not run.
+In automatic mode the relay is on in the moving and stationary states. In manual mode detection runs and is reported, but does not switch the relay. Back in automatic mode, the relay follows the room with the next sensor frame. Without a calibration, detection does not run.
+
+### Intrusion alerts
+
+`presence.c` passes every decision to `intrusion_update()`. In armed mode:
+
+- The first decision that is not `ROOM_EMPTY` after an empty room raises an alert. Then the room must be empty again before the next one. Arming with somebody in the room therefore raises nothing until they have left.
+- After a restart it does not wait for an empty room, because somebody may have cut the power to get in.
+- Arming switches the relay off. `set_relay` and the touch button switch it, but do not leave armed mode.
+- Alerts wait in a queue of 8. `cloud.c` sends the oldest and removes it when the broker confirms it (PUBACK). After a reconnect it is sent again.
+- The ID of the newest alert is also saved in flash until it is confirmed. Without WiFi at the start, the device restarts when WiFi returns, and the alert must survive that.
 
 The two thresholds and the absence timeout can be changed over MQTT with `set_config`. `app_config.h` only holds their defaults.
 
@@ -220,6 +241,8 @@ The two thresholds and the absence timeout can be changed over MQTT with `set_co
 
 The ESP32 driver reports a connection only once DHCP has given an address, but refuses new attempts from the moment it has joined the router. `drop_link()` in `wifi.c` therefore asks the driver for its real state and leaves the router before it tries again. Without this, the device can stay offline after a router restart. `tests/wifi` covers this.
 
+Restart with `wifi_restart_device()`, not `sys_reboot()`. `sys_reboot()` resets little more than the CPU: after the setup network had been open, the device logged `network not found` until its power was cut. `wifi_restart_device()` stops WiFi and lets the RTC watchdog reset the whole chip, so the boot log shows `RTCWDT_RTC_RESET`. This is normal, and `reset_reason` is still `software`.
+
 `WIFI_COUNTRY` sets the allowed channels. Without it, networks on channels 12 and 13 may not be found.
 
 ## 9. MQTT connection
@@ -231,8 +254,11 @@ The messages are described in [INTEGRATION.md](INTEGRATION.md). This is how `clo
 - **On connect:** subscribes to `command`, then publishes `status`, `info`, `config` and `state`.
 - **Reconnecting:** waits 1 second, doubling up to 60 seconds, plus up to 20% at random.
 - **Repeated commands:** the last 8 IDs and answers are kept in memory. A known ID gets its old answer again.
+- **Alerts:** checked on every loop, before `state`. One at a time.
 - **Calibration:** answers `accepted`, and `finish_calibrate_command()` sends the final answer.
-- **`reset_wifi`:** erases the WiFi details, answers, closes the connection so that the broker reports the device offline, and restarts.
+- **`reset_wifi`, `restart`, `factory_reset`:** erase what they have to, answer, close the connection so that the broker reports the device offline, and restart.
+- **`set_wifi`:** answers `accepted` and ends the session. `switch_wifi()` then joins the new WiFi and saves it only after reaching the broker through it. Otherwise the device goes back to the old WiFi. `finish_wifi_command()` sends the final answer after reconnecting.
+- **Log:** a command that contains `pass` is not printed, so that the WiFi password stays out of the log.
 - **TLS:** checks the broker's certificate against `certs/ca.pem` and the name in `MQTT_HOST`. Expiry dates are not checked, because the device has no clock.
 
 ## 10. Saved data
@@ -245,8 +271,10 @@ Saved with Zephyr's settings module in NVS, in 32 KB of flash from `0x3b0000`.
 | `device/pass` | WiFi password, **not encrypted** |
 | `radar/baseline` | 16 calibration values |
 | `presence/config` | Moving threshold, stationary threshold, absence timeout |
+| `intrusion/armed` | Only there while armed |
+| `intrusion/alert` | ID of the newest alert that the broker has not confirmed |
 
-Settings with the wrong size or values that are not allowed are ignored, and the defaults are used. The relay position and mode are not saved.
+Settings with the wrong size or values that are not allowed are ignored, and the defaults are used. The relay position and manual mode are not saved.
 
 ## 11. Settings
 
@@ -255,15 +283,17 @@ Everything is in `src/app_config.h`. Build and flash again after a change.
 | Setting | Default | Meaning |
 |---|---|---|
 | `DEVICE_ID_PREFIX` | `STD-BLARExSENSE-` | First part of the device ID |
-| `FIRMWARE_VERSION` | `1.3.0` | Raise this with every release |
+| `FIRMWARE_VERSION` | `1.5.0` | Raise this with every release |
 | `HARDWARE_VERSION` | `esp32-r1` | Board type |
-| `MQTT_TLS` | `0` | `1` encrypts the connection. **Must be `1` in products** |
-| `MQTT_HOST` | Test address | Broker. With TLS it must match the certificate |
+| `MQTT_TLS` | `1` | `1` encrypts the connection. **Must be `1` in products** |
+| `MQTT_HOST` | `bxsense-mqtt.bigblareinnovations.com` | Broker. With TLS it must match the certificate |
 | `MQTT_PORT` | 8883 or 1883 | Follows `MQTT_TLS` |
-| `MQTT_PASSWORD` | Empty | Empty connects without a login |
+| `MQTT_PASSWORD` | Empty | Empty connects without a login, which the production broker refuses. Set it before you build for that broker. **Do not commit a real password** |
 | `MQTT_KEEPALIVE_S` | 30 | How soon a lost connection is noticed |
 | `STATE_INTERVAL_MS` | 60000 | Longest time between two `state` messages |
 | `STATE_MIN_INTERVAL_MS` | 1000 | Shortest time between two `state` messages |
+| `WATCHDOG_RADAR_MS` | 10000 | The device restarts if the radar thread hangs for so long |
+| `WATCHDOG_MAIN_MS` | 300000 | The same for the main thread. Must cover the longest wait for WiFi and the broker |
 | `MOVING_THRESHOLD` | 200 | Default, can be changed over MQTT |
 | `STATIONARY_THRESHOLD` | 30 | Default, can be changed over MQTT |
 | `ABSENCE_TIMEOUT_S` | 3 | Default, can be changed over MQTT |
@@ -280,7 +310,7 @@ A device that has received `set_config` keeps its own values, even if new firmwa
 
 ## 12. How to make common changes
 
-**Connect to the real broker:** set `MQTT_TLS` to `1`, then `MQTT_HOST` and `MQTT_PASSWORD`. Replace `certs/ca.pem` if the certificate does not come from Let's Encrypt.
+**Connect to the real broker:** set `MQTT_TLS` to `1`, then `MQTT_HOST` and `MQTT_PASSWORD`. Replace `certs/ca.pem` if the certificate does not come from Let's Encrypt. The firmware supports certificates with RSA, P-256 and P-384 keys, signed with SHA-256 or SHA-384. Others need more `CONFIG_PSA_WANT_*` options in `prj.conf`.
 
 **Add a command:**
 
@@ -309,10 +339,10 @@ west build -p -b native_sim/native/64 apps/mmwave_switch_firmware/tests/wifi -d 
 | Test | Covers |
 |---|---|
 | `tests/src/main.c` | Sensor frames, web form, command messages |
-| `tests/src/presence.c` | Detection with changed settings, limits, saving, sensor failure |
+| `tests/src/presence.c` | Detection with changed settings, limits, saving, sensor failure. Relay modes. Alerts, also after a restart |
 | `tests/wifi` | Reconnecting after the router was off, including a slow or silent DHCP server. Saving and erasing WiFi details |
 
-`cloud.c` has no automatic test. Test it against a local Mosquitto broker: every command, a repeated ID, a broker restart, and unplugging the device.
+`cloud.c` has no automatic test. Test it against a local Mosquitto broker: every command, a repeated ID, a broker restart, and unplugging the device. For `set_wifi`, try a working WiFi, a wrong password, and a WiFi without internet: in the last two cases the device must return to the old WiFi. For alerts, disconnect the network before somebody enters, and cut the power while armed.
 
 ## 14. Log messages and faults
 
@@ -322,16 +352,22 @@ west build -p -b native_sim/native/64 apps/mmwave_switch_firmware/tests/wifi -d 
 | `COMMS ERROR: ... no valid frame` | Check baud rate and the wire to GPIO17 |
 | `AWAITING CALIBRATION` | No calibration, or one is running |
 | `Sensor failed, relay OFF` | No sensor data for the absence timeout, in automatic mode |
-| `MANUAL OVERRIDE (detection off)` | Manual mode |
-| `WiFi attempt failed: network not found` | Wrong name, out of range, 5 GHz only, or a channel that is not allowed |
+| `... relay ON (manual)` | The mode: `auto`, `manual` or `armed`. Detection runs in all of them |
+| `INTRUSION, alert ...` | Somebody entered while armed. The ID is the one in the MQTT message |
+| `Still armed after the restart` | Armed mode was saved |
+| `WiFi attempt failed: network not found` | Wrong name, out of range, 5 GHz only, or a channel that is not allowed. If it starts after a crash while the setup network was open, cut the power once: a crash does not reset the whole chip |
 | `WiFi attempt failed: wrong password` | Password does not match |
 | `Cannot connect to ...: -116` | The broker did not answer: address, firewall or network |
 | `Cannot connect to ...: -111` | Nothing listens on this port |
 | `Broker refused the connection` | Wrong login |
+| `Device ID ...` | Printed at every start, also without WiFi |
+| `command with a password, not shown` | A command that contains `pass`, normally `set_wifi` |
+| `New WiFi not used: ...` | `set_wifi` failed, the device returns to the old WiFi |
+| `Restarting, as commanded` | After `restart`, `reset_wifi` or `factory_reset` |
 | `The broker connection is NOT encrypted` | `MQTT_TLS` is `0` |
 | `Settings not saved to flash` | Flash fault. The old settings stay in use |
 
-After a crash the log shows the cause and the name of the thread. The board then **stops** until it is reset by hand. Look up an address from the crash message with `addr2line`, using `build/zephyr/zephyr.elf` from the same build.
+After a crash the log shows the cause and the name of the thread. Then the board restarts. If it crashes again at every start, keep the monitor open to see the cause. Look up an address from the crash message with `addr2line`, using `build/zephyr/zephyr.elf` from the same build.
 
 ## 15. Known limits
 
@@ -342,11 +378,11 @@ Solve these before selling the product:
 | TLS not tested on the board | Only tested on a PC. About 88% of the main RAM is already used at build time |
 | One password for all devices | Whoever reads it from one device can log in as any other |
 | No remote firmware update | Every update needs a cable |
-| No restart after a crash, no watchdog | The device stays off until someone resets it |
+| Watchdogs not tested on the board | Only built. Test them by blocking a thread on purpose |
+| Intrusion detection is not a certified alarm | Cutting power and internet also stops the alerts. The backend must warn when an armed device is offline |
 | Setup network has no password | Someone nearby could read the WiFi password while it is entered |
 | Flash is not encrypted | WiFi and broker passwords can be read from the chip |
 
 Behaviour to know about:
 
-- If the relay is switched on by command and `auto` is selected in an empty room, it stays on until someone enters and leaves.
-- The relay is off during a restart.
+- The load is on the NC contact to save power: the coil only draws current while the load is off. So the load is on while the chip resets or the device has no supply of its own. The firmware then starts with the relay off.

@@ -1,6 +1,6 @@
 # MMWave Switch firmware
 
-Firmware for a presence-controlled switch: an ESP32-WROOM-32 reads a Waveshare HMMD mmWave radar sensor, decides whether the room is occupied, and switches a relay. It reports its state and accepts commands over MQTT. Detection keeps working without WiFi.
+Firmware for a presence-controlled switch: an ESP32-WROOM-32 reads a Waveshare HMMD mmWave radar sensor, decides whether the room is occupied, and switches a relay. It reports its state and accepts commands over MQTT, and can send an alert when someone enters while it is armed. Detection keeps working without WiFi.
 
 Built with [Zephyr RTOS](https://zephyrproject.org).
 
@@ -9,7 +9,7 @@ Built with [Zephyr RTOS](https://zephyrproject.org).
 | Document | For |
 |---|---|
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Developers of this firmware: code structure, detection logic, settings, known limits |
-| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Developers who connect to the device over MQTT: topics, messages, commands |
+| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Developers who connect to the device over MQTT: topics, messages, commands, and how to build schedules and intrusion alerts |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | People who use the device |
 
 ## Hardware
@@ -18,7 +18,7 @@ Built with [Zephyr RTOS](https://zephyrproject.org).
 |---|---|
 | Sensor TX | GPIO16 |
 | Sensor RX | GPIO17 |
-| Relay, active low | GPIO25 |
+| Relay, high-level trigger, load on NC (pin low = load on) | GPIO25 |
 | Touch button, disabled by default | GPIO26 |
 
 ## 1. Set up Zephyr
@@ -63,9 +63,9 @@ All settings are in [src/app_config.h](src/app_config.h). Before the first build
 
 | Setting | Meaning |
 |---|---|
-| `MQTT_TLS` | `1` for an encrypted connection. `0` only for tests on your own network. **It is `0` in this repository** |
-| `MQTT_HOST` | Address of your MQTT broker. **Replace the test address** |
-| `MQTT_PASSWORD` | Password for the broker. Empty connects without a login |
+| `MQTT_TLS` | `1` for an encrypted connection. `0` only for tests on your own network |
+| `MQTT_HOST` | Address of your MQTT broker |
+| `MQTT_PASSWORD` | Password for the broker. The username is the device ID. Empty connects without a login |
 | `WIFI_COUNTRY` | Country where the device is used, for example `IN` |
 
 With TLS, `certs/ca.pem` must be the CA certificate of your broker. It contains the Let's Encrypt root certificate.
@@ -112,6 +112,8 @@ python -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 Quit with Ctrl+]. Two lines about an "unsupported" chip revision are expected on boards with chip revision 1.1.
 
+The line `Device ID ...` shows the ID that the device uses on the broker, also without WiFi.
+
 On the first start, join the WiFi network `MMWave_Switch` and open `http://192.168.4.1` to enter your WiFi details.
 
 ## Tests
@@ -130,4 +132,4 @@ Each run must end with `PROJECT EXECUTION SUCCESSFUL`.
 
 ## Before selling a product
 
-TLS must be on, each device needs its own password, and remote updates, a watchdog and a restart after crashes are still missing. See [Known limits](docs/FIRMWARE.md#15-known-limits).
+TLS must be on, each device needs its own password, and remote updates are still missing. See [Known limits](docs/FIRMWARE.md#15-known-limits).

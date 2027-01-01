@@ -9,6 +9,8 @@
 
 /* Load the saved baseline. Call before radar_init(). Returns false if there is none. */
 bool calibration_load(void);
+/* Erase the saved baseline. Takes effect after a restart. */
+int calibration_forget(void);
 
 enum calibration_status {
 	CALIBRATION_NONE,

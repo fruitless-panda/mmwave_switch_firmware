@@ -1,0 +1,6 @@
+/* The real relay.c runs on the simulator's fake GPIO. */
+/ {
+	zephyr,user {
+		relay-gpios = <&gpio0 25 GPIO_ACTIVE_LOW>;
+	};
+};

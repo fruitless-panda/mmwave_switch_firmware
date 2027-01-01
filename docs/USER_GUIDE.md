@@ -55,11 +55,33 @@ This is the normal mode.
 
 ### Manual mode
 
-When the light is switched remotely, the device changes to manual mode. The light then stays on or off, **whoever enters or leaves**.
+When the light is switched remotely, the device changes to manual mode. The light then stays on or off, **whoever enters or leaves**. The device still notices people and reports it.
 
-The device stays in manual mode until someone selects automatic mode again, or until it restarts.
+The device stays in manual mode until someone selects automatic mode again, or until it restarts. In automatic mode the light then goes off if the room is empty, and on if someone is there.
 
-If the light is on when automatic mode is selected and the room is empty, it stays on until someone enters and leaves again. Switch the light off first to avoid this.
+### Schedules
+
+You can have the light switched at fixed times, for example on at 18:00. Schedules are set up in the system your device is connected to.
+
+- A schedule needs WiFi and internet at that moment. If the device was offline, the system catches up when it is back.
+- While the light is on or off by schedule, it does not react to people, as in manual mode. Choose whether automatic mode should return at the end.
+
+### Intrusion alert
+
+Use this when nobody should be in the room. The light stays off, and you get an alert through your system when someone enters.
+
+1. Have the room calibrated while it is empty, if you have not done so yet. Ask for a waiting time of 30 to 60 seconds.
+2. Switch on the intrusion alert.
+3. Leave the room. The device starts guarding when the room is empty.
+4. Switch it off in your system when you come back, before you enter if possible.
+
+- You get one alert each time someone enters.
+- The touch button and remote switching still work for the light, but do **not** switch off the alert.
+- After a power cut the device guards again by itself. If you are in the room then, you get an alert.
+- Without WiFi or internet the alert arrives later, when the connection is back.
+- Pets, fans and moving curtains can cause false alerts.
+
+This is a helpful warning, **not a replacement for an alarm system**. Without power the device cannot warn you.
 
 ## Adjusting the device
 
@@ -77,7 +99,7 @@ If the light goes off while you are in the room, ask for a longer waiting time f
 
 **WiFi fails while the device is running:** the light keeps working as before, but it cannot be controlled remotely. The device reconnects by itself, usually within a minute or two after the WiFi is back.
 
-**Power returns after a failure:** the light starts **off** and in automatic mode. It comes on when someone moves. WiFi details, calibration and settings are kept.
+**Power returns after a failure:** the light starts **off** and in automatic mode. It comes on when someone moves. If the intrusion alert was on, it is on again and the light stays off. WiFi details, calibration and settings are kept.
 
 **Power returns but the WiFi is not there yet:** the light works normally. `MMWave_Switch` appears for a while. You do not need to do anything. The device keeps trying your WiFi and restarts once it is connected. The light can go off for a moment then.
 
@@ -85,7 +107,9 @@ If the light goes off while you are in the room, ask for a longer waiting time f
 
 ## Changing to another WiFi
 
-**If the device is online:** have its WiFi details erased remotely while you are near it. `MMWave_Switch` appears within about 30 seconds. Then follow [First setup](#first-setup) from step 2.
+**If the device is online and the new WiFi is already working:** have the new WiFi name and password sent to it remotely. If they do not work, the device goes back to the old WiFi.
+
+**If the device is online and the new WiFi is not ready yet:** have its WiFi details erased remotely while you are near it. `MMWave_Switch` appears within about 30 seconds. Then follow [First setup](#first-setup) from step 2.
 
 **If the device is offline:** it opens its setup network when it cannot find the WiFi it knows.
 
@@ -95,7 +119,11 @@ If the light goes off while you are in the room, ask for a longer waiting time f
 
 If you only change the password on your router, start at step 2.
 
-Your calibration and settings are kept in both cases.
+Your calibration and settings are kept in all cases.
+
+## Giving the device to someone else
+
+Have it reset to factory settings remotely while it is still online. This erases the WiFi details, calibration and settings. The new owner then starts with [First setup](#first-setup).
 
 ## Problems and solutions
 
@@ -105,11 +133,13 @@ Your calibration and settings are kept in both cases.
 | `http://192.168.4.1` does not open | Check that your phone is still on `MMWave_Switch`. Turn off mobile data and try again |
 | "Connection Failed" | Check the WiFi name and password. Make sure the WiFi is 2.4 GHz. Move the device closer to the router |
 | The password is right, but it still does not connect | Set your router to channel 1, 6 or 11 |
-| The light does not react to people | The device may be in manual mode. Ask for automatic mode, or turn the device off and on |
+| The light does not react to people | The device may be in manual mode, or the intrusion alert is on. Ask for automatic mode, or turn the device off and on |
 | The light goes off while someone is there | Ask for a longer waiting time, then for a new calibration |
 | The light comes on in an empty room | Look for fans, curtains or pets. Then ask for a new calibration |
 | The light never goes off | It may be in manual mode. If not, turn the device off and on, then ask for a new calibration with the room empty |
+| False intrusion alerts | Look for pets, fans or curtains. Ask for a longer waiting time, then for a new calibration |
 | Remote control does not work | Check your WiFi and internet. Then turn the device off and on |
+| Device is online but behaves strangely | Have it restarted remotely. The light turns off and automatic mode returns |
 | Nothing helps | Turn the device off for 10 seconds and on again. If that does not help, contact support |
 
 ## Your privacy
@@ -120,6 +150,7 @@ It sends the following over your WiFi to the system it is connected to:
 
 - whether the room is empty, or someone is moving or still
 - whether the light is on, and in which mode
+- an alert when someone enters while the intrusion alert is on
 - technical details, such as WiFi signal strength, software version and its address on your network
 
-Your WiFi password is stored on the device and is not sent to that system.
+Your WiFi password is stored on the device, and the device does not send it to that system. If you have a new WiFi set up remotely, you enter its password in that system.

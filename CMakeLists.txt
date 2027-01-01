@@ -11,6 +11,7 @@ target_sources(app PRIVATE
   src/radar_frame.c
   src/calibration.c
   src/presence.c
+  src/intrusion.c
   src/wifi.c
   src/portal.c
   src/form.c
